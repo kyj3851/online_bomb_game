@@ -1,0 +1,9 @@
+{
+  "name": "online-bomb-pass-no-firebase",
+  "version": "1.0.0",
+  "description": "Firebase 없이 Socket.IO로 즐기는 온라인 폭탄 돌리기",
+  "main": "server.js",
+  "scripts": {"start": "node server.js"},
+  "dependencies": {"express": "^4.21.2", "socket.io": "^4.8.1"},
+  "engines": {"node": ">=18"}
+}

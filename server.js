@@ -67,7 +67,7 @@ function endRound(room) {
 function scheduleExplosion(room) {
   stopTimer(room);
 
-  const delay = 12000 + Math.floor(Math.random() * 18000);
+  10000 + Math.floor(Math.random() * 10001)
   room.endsAt = Date.now() + delay;
 
   room.timer = setTimeout(() => {

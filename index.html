@@ -15,6 +15,7 @@ input{background:white;color:#222}
 button{background:#ffca45;color:#222;font-weight:bold;cursor:pointer}
 button:disabled{opacity:.4}
 .secondary{background:#ddd}
+.danger{background:#ff7777}
 .hidden{display:none}
 .row{display:flex;gap:8px}
 .row>*{width:50%}
@@ -22,7 +23,10 @@ button:disabled{opacity:.4}
 #notice{text-align:center;font-size:19px;font-weight:bold;min-height:30px}
 .player{padding:10px;background:#ffffff20;border-radius:9px;margin:6px 0}
 .small{font-size:13px;opacity:.8}
-.record{padding:10px;border-bottom:1px solid #ffffff40}
+.record{padding:10px;border-bottom:1px solid #ffffff40;overflow-wrap:anywhere}
+.adminItem{padding:12px;margin:8px 0;background:#ffffff20;border-radius:10px;overflow-wrap:anywhere}
+.adminItem button{font-size:14px}
+hr{border-color:#ffffff50}
 </style>
 </head>
 <body>
@@ -63,22 +67,48 @@ button:disabled{opacity:.4}
 <h2>게임 방</h2>
 <p>방 코드: <b id="codeText"></b></p>
 <button class="secondary" onclick="copyCode()">방 코드 복사</button>
-
 <div id="bomb">💣</div>
 <div id="notice">참가자를 기다리는 중입니다.</div>
 <p id="holder"></p>
-
 <button id="passButton" onclick="passBomb()" disabled>💣 폭탄 전달하기</button>
 <button id="startButton" onclick="startGame()">게임 시작 (방장)</button>
 <button class="secondary" onclick="resetGame()">게임 다시 시작</button>
-
 <h3>👥 참가자</h3>
 <div id="players"></div>
 <button class="secondary" onclick="leaveRoom()">방 나가기</button>
 </div>
 
+<!-- 관리자 -->
+<div class="card">
+<h2>🔐 관리자 메뉴</h2>
+
+<div id="adminLogin">
+<p class="small">관리자만 사용할 수 있습니다.</p>
+<input id="adminPassword" type="password" placeholder="관리자 비밀번호">
+<button onclick="adminLogin()">관리자 로그인</button>
+<p id="adminMessage"></p>
+</div>
+
+<div id="adminPanel" class="hidden">
+<h3>관리자 관리 화면</h3>
+<button onclick="loadAdminUsers()">👥 회원 목록 새로고침</button>
+<div id="adminUsers"></div>
+
+<hr>
+
+<h3>📜 전체 게임 기록</h3>
+<button onclick="loadAdminReports()">게임 기록 불러오기</button>
+<div id="adminReports"></div>
+
+<hr>
+<button class="danger" onclick="deleteAllReports()">⚠️ 전체 게임 기록 삭제</button>
+<button class="secondary" onclick="adminLogout()">관리자 로그아웃</button>
+</div>
+</div>
+
 <script>
 const socket = io();
+
 let currentUser = null;
 let currentRoom = null;
 let isHost = false;
@@ -88,202 +118,473 @@ let myHasBomb = false;
 
 const $ = id => document.getElementById(id);
 
-async function api(path, data) {
-  const options = {
-    method: data ? 'POST' : 'GET',
-    headers: {'Content-Type':'application/json'},
-    credentials:'include'
-  };
-  if(data) options.body = JSON.stringify(data);
-  const res = await fetch(path, options);
-  const result = await res.json();
-  if(!res.ok) throw new Error(result.error || result.message || '요청에 실패했습니다.');
-  return result;
+async function api(path, data, method) {
+    const options = {
+        method: method || (data ? 'POST' : 'GET'),
+        headers: {'Content-Type':'application/json'},
+        credentials:'include'
+    };
+
+    if(data) options.body = JSON.stringify(data);
+
+    const res = await fetch(path, options);
+    const result = await res.json();
+
+    if(!res.ok) {
+        throw new Error(result.message || '요청에 실패했습니다.');
+    }
+
+    return result;
 }
 
 function showMessage(message) {
-  $('authMessage').textContent = message;
+    $('authMessage').textContent = message;
 }
 
 async function refreshUser() {
-  try {
-    const data = await api('/api/me');
-    currentUser = data.loggedIn ? data : null;
-  } catch(e) {
-    currentUser = null;
-  }
-  updateUserUI();
-  if(currentUser) loadStats();
+    try {
+        const data = await api('/api/me');
+        currentUser = data.loggedIn ? data : null;
+    } catch(e) {
+        currentUser = null;
+    }
+
+    updateUserUI();
+
+    if(currentUser) loadStats();
 }
 
 function updateUserUI() {
-  $('authBox').classList.toggle('hidden', !!currentUser);
-  $('userBox').classList.toggle('hidden', !currentUser);
-  if(currentUser) $('myName').textContent = currentUser.username;
+    $('authBox').classList.toggle('hidden', !!currentUser);
+    $('userBox').classList.toggle('hidden', !currentUser);
+
+    if(currentUser) {
+        $('myName').textContent = currentUser.username;
+    }
 }
 
 async function register() {
-  const username = $('username').value.trim();
-  const password = $('password').value;
-  if(!username || !password) return showMessage('아이디와 비밀번호를 입력해 주세요.');
-  try {
-    await api('/api/register', {username,password});
-    showMessage('회원가입 성공! 로그인해 주세요.');
-  } catch(e) {
-    showMessage(e.message);
-  }
+    const username = $('username').value.trim();
+    const password = $('password').value;
+
+    if(!username || !password) {
+        return showMessage('아이디와 비밀번호를 입력해 주세요.');
+    }
+
+    try {
+        const data = await api('/api/register', {username,password});
+        showMessage(data.message);
+        await refreshUser();
+    } catch(e) {
+        showMessage(e.message);
+    }
 }
 
 async function login() {
-  const username = $('username').value.trim();
-  const password = $('password').value;
-  if(!username || !password) return showMessage('아이디와 비밀번호를 입력해 주세요.');
-  try {
-    await api('/api/login', {username,password});
-    await refreshUser();
-    socket.disconnect();
-    socket.connect();
-    showMessage('로그인 성공!');
-  } catch(e) {
-    showMessage(e.message);
-  }
+    const username = $('username').value.trim();
+    const password = $('password').value;
+
+    if(!username || !password) {
+        return showMessage('아이디와 비밀번호를 입력해 주세요.');
+    }
+
+    try {
+        await api('/api/login', {username,password});
+        await refreshUser();
+
+        socket.disconnect();
+        socket.connect();
+
+        showMessage('로그인 성공!');
+    } catch(e) {
+        showMessage(e.message);
+    }
 }
 
 async function logout() {
-  try {
-    await api('/api/logout', {});
-    currentUser = null;
-    updateUserUI();
-    $('stats').textContent = '로그인하면 전적을 볼 수 있습니다.';
-    $('records').textContent = '로그인하면 기록을 볼 수 있습니다.';
-    socket.disconnect();
-    socket.connect();
-  } catch(e) {
-    alert(e.message);
-  }
+    try {
+        await api('/api/logout', {});
+        currentUser = null;
+        updateUserUI();
+
+        $('stats').textContent = '로그인하면 전적을 볼 수 있습니다.';
+        $('records').textContent = '로그인하면 기록을 볼 수 있습니다.';
+
+        socket.disconnect();
+        socket.connect();
+    } catch(e) {
+        alert(e.message);
+    }
 }
 
 async function loadStats() {
-  if(!currentUser) return;
-  try {
-    const data = await api('/api/stats');
-    $('stats').textContent =
-      '🏆 승리 ' + (data.wins || 0) + '회  /  😢 패배 ' + (data.losses || 0) + '회';
+    if(!currentUser) return;
 
-    const reports = await api('/api/reports');
-    const list = Array.isArray(reports) ? reports : (reports.records || []);
-    $('records').innerHTML = '';
+    try {
+        const data = await api('/api/stats');
 
-    if(!list.length) {
-      $('records').textContent = '아직 게임 기록이 없습니다.';
-      return;
+        $('stats').textContent =
+            '🏆 승리 ' + (data.wins || 0) +
+            '회 / 😢 패배 ' + (data.losses || 0) + '회';
+
+        const reports = await api('/api/reports');
+        const list = Array.isArray(reports) ? reports : [];
+
+        $('records').innerHTML = '';
+
+        if(!list.length) {
+            $('records').textContent = '아직 게임 기록이 없습니다.';
+            return;
+        }
+
+        list.forEach(r => {
+            const div = document.createElement('div');
+            div.className = 'record';
+
+            const me = r.username || currentUser.username;
+            const opponents = r.opponent_names || '상대 정보 없음';
+            const result = r.result === 'win' ? '🏆 승리' : '😢 패배';
+            const date = r.created_at
+                ? new Date(r.created_at).toLocaleString('ko-KR')
+                : '';
+
+            div.textContent =
+                me + ' VS ' + opponents + ' — ' + result + ' · ' + date;
+
+            $('records').appendChild(div);
+        });
+
+    } catch(e) {
+        $('records').textContent = '기록을 불러오지 못했습니다.';
     }
-
-    list.forEach(r => {
-      const div = document.createElement('div');
-      div.className = 'record';
-      const me = r.username || currentUser.username;
-      const opponents = r.opponent_names || '상대 정보 없음';
-      const result = r.result === 'win' ? '🏆 승리' : '😢 패배';
-      const date = r.created_at
-        ? new Date(r.created_at).toLocaleString('ko-KR')
-        : '';
-      div.textContent = me + ' VS ' + opponents + ' — ' + result + ' · ' + date;
-      $('records').appendChild(div);
-    });
-  } catch(e) {
-    $('records').textContent = '기록을 불러오지 못했습니다.';
-  }
 }
 
 function getName() {
-  return $('nickname').value.trim() || (currentUser ? currentUser.username : '');
+    return $('nickname').value.trim() ||
+        (currentUser ? currentUser.username : '');
 }
 
 function createRoom() {
-  const name = getName();
-  if(!name) return alert('닉네임을 입력해 주세요.');
-  socket.emit('createRoom', {name});
+    const name = getName();
+
+    if(!name) return alert('닉네임을 입력해 주세요.');
+
+    socket.emit('createRoom', {name});
 }
 
 function joinRoom() {
-  const name = getName();
-  const code = $('roomCode').value.trim().toUpperCase();
-  if(!name) return alert('닉네임을 입력해 주세요.');
-  if(!code) return alert('방 코드를 입력해 주세요.');
-  socket.emit('joinRoom', {code,name});
+    const name = getName();
+    const code = $('roomCode').value.trim().toUpperCase();
+
+    if(!name) return alert('닉네임을 입력해 주세요.');
+    if(!code) return alert('방 코드를 입력해 주세요.');
+
+    socket.emit('joinRoom', {code,name});
 }
 
 function startGame() {
-  socket.emit('startGame');
+    socket.emit('startGame');
 }
 
 function passBomb() {
-  socket.emit('passBomb');
+    socket.emit('passBomb');
 }
 
 function resetGame() {
-  socket.emit('resetGame');
+    socket.emit('resetGame');
 }
 
 function leaveRoom() {
-  location.reload();
+    location.reload();
 }
 
 function copyCode() {
-  if(!currentRoom) return;
-  navigator.clipboard.writeText(currentRoom)
-    .then(() => alert('방 코드를 복사했습니다!'))
-    .catch(() => alert('방 코드: ' + currentRoom));
+    if(!currentRoom) return;
+
+    navigator.clipboard.writeText(currentRoom)
+        .then(() => alert('방 코드를 복사했습니다!'))
+        .catch(() => alert('방 코드: ' + currentRoom));
 }
 
+// ====================
+// 관리자 기능
+// ====================
+
+async function adminLogin() {
+    const password = $('adminPassword').value;
+
+    if(!password) {
+        return $('adminMessage').textContent =
+            '관리자 비밀번호를 입력해 주세요.';
+    }
+
+    try {
+        await api('/api/admin/login', {password});
+
+        $('adminLogin').classList.add('hidden');
+        $('adminPanel').classList.remove('hidden');
+        $('adminPassword').value = '';
+
+        $('adminMessage').textContent = '';
+
+        alert('관리자 로그인 성공!');
+
+        loadAdminUsers();
+        loadAdminReports();
+
+    } catch(e) {
+        $('adminMessage').textContent = e.message;
+    }
+}
+
+async function adminLogout() {
+    try {
+        await api('/api/admin/logout', {});
+        $('adminPanel').classList.add('hidden');
+        $('adminLogin').classList.remove('hidden');
+        $('adminUsers').innerHTML = '';
+        $('adminReports').innerHTML = '';
+
+        alert('관리자 로그아웃했습니다.');
+    } catch(e) {
+        alert(e.message);
+    }
+}
+
+async function loadAdminUsers() {
+    try {
+        const users = await api('/api/admin/users');
+
+        $('adminUsers').innerHTML = '';
+
+        if(!users.length) {
+            $('adminUsers').textContent = '회원이 없습니다.';
+            return;
+        }
+
+        users.forEach(user => {
+            const box = document.createElement('div');
+            box.className = 'adminItem';
+
+            const title = document.createElement('b');
+            title.textContent =
+                user.username + ' (게임 ' + user.games + '회)';
+
+            const date = document.createElement('p');
+            date.textContent = user.created_at
+                ? new Date(user.created_at).toLocaleString('ko-KR')
+                : '';
+
+            const recordsBtn = document.createElement('button');
+            recordsBtn.className = 'secondary';
+            recordsBtn.textContent = '이 회원의 기록 삭제';
+            recordsBtn.onclick = () => deleteUserReports(user.id, user.username);
+
+            const deleteBtn = document.createElement('button');
+            deleteBtn.className = 'danger';
+            deleteBtn.textContent = '이 회원 삭제';
+            deleteBtn.onclick = () => deleteUser(user.id, user.username);
+
+            box.appendChild(title);
+            box.appendChild(date);
+            box.appendChild(recordsBtn);
+            box.appendChild(deleteBtn);
+
+            $('adminUsers').appendChild(box);
+        });
+
+    } catch(e) {
+        alert(e.message);
+    }
+}
+
+async function loadAdminReports() {
+    try {
+        const reports = await api('/api/admin/reports');
+
+        $('adminReports').innerHTML = '';
+
+        if(!reports.length) {
+            $('adminReports').textContent = '게임 기록이 없습니다.';
+            return;
+        }
+
+        reports.forEach(r => {
+            const div = document.createElement('div');
+            div.className = 'record';
+
+            div.textContent =
+                r.username + ' / ' +
+                (r.opponent_names || '상대 없음') + ' / ' +
+                (r.result === 'win' ? '승리' : '패배') + ' / ' +
+                (r.room_code || '');
+
+            $('adminReports').appendChild(div);
+        });
+
+    } catch(e) {
+        alert(e.message);
+    }
+}
+
+function askAdminPassword() {
+    return prompt('삭제를 진행하려면 관리자 비밀번호를 입력하세요.');
+}
+
+async function deleteUserReports(id, username) {
+    if(!confirm(username + ' 회원의 게임 기록을 삭제할까요?')) return;
+
+    const adminPassword = askAdminPassword();
+    if(!adminPassword) return;
+
+    if(!confirm('정말로 삭제하시겠습니까? 삭제한 기록은 복구할 수 없습니다.')) {
+        return;
+    }
+
+    try {
+        const result = await api(
+            '/api/admin/users/' + id + '/reports',
+            {adminPassword},
+            'DELETE'
+        );
+
+        alert(result.message);
+        loadAdminUsers();
+        loadAdminReports();
+
+    } catch(e) {
+        alert(e.message);
+    }
+}
+
+async function deleteUser(id, username) {
+    if(!confirm(username + ' 회원을 삭제할까요?')) return;
+
+    const adminPassword = askAdminPassword();
+    if(!adminPassword) return;
+
+    if(!confirm('정말 삭제하시겠습니까? 회원과 해당 회원의 게임 기록이 삭제됩니다.')) {
+        return;
+    }
+
+    try {
+        const result = await api(
+            '/api/admin/users/' + id,
+            {adminPassword},
+            'DELETE'
+        );
+
+        alert(result.message);
+        loadAdminUsers();
+        loadAdminReports();
+
+    } catch(e) {
+        alert(e.message);
+    }
+}
+
+async function deleteAllReports() {
+    if(!confirm('모든 회원의 게임 기록을 삭제할까요? 회원 계정은 삭제되지 않습니다.')) {
+        return;
+    }
+
+    const adminPassword = askAdminPassword();
+    if(!adminPassword) return;
+
+    if(!confirm('마지막 확인입니다. 전체 게임 기록을 정말 삭제할까요?')) {
+        return;
+    }
+
+    try {
+        const result = await api(
+            '/api/admin/reports',
+            {adminPassword},
+            'DELETE'
+        );
+
+        alert(result.message);
+        loadAdminUsers();
+        loadAdminReports();
+
+    } catch(e) {
+        alert(e.message);
+    }
+}
+
+// ====================
+// 게임 연결
+// ====================
+
 socket.on('connect', () => {
-  mySocketId = socket.id;
+    mySocketId = socket.id;
 });
 
 socket.on('joined', data => {
-  currentRoom = data.code;
-  isHost = !!data.host;
-  $('lobby').classList.add('hidden');
-  $('game').classList.remove('hidden');
-  $('codeText').textContent = currentRoom;
-  $('startButton').style.display = isHost ? 'block' : 'none';
+    currentRoom = data.code;
+    isHost = !!data.host;
+
+    $('lobby').classList.add('hidden');
+    $('game').classList.remove('hidden');
+
+    $('codeText').textContent = currentRoom;
+    $('startButton').style.display = isHost ? 'block' : 'none';
 });
 
 socket.on('state', room => {
-  if(!room) return;
-  gameStarted = !!room.started;
+    if(!room) return;
 
-  $('players').innerHTML = '';
-  const players = room.players || [];
+    gameStarted = !!room.started;
 
-  players.forEach(p => {
-    const div = document.createElement('div');
-    div.className = 'player';
-    let text = p.name;
-    if(p.id === mySocketId) text += ' (나)';
-    if(p.hasBomb) text += ' 💣 폭탄 보유';
-    if(!p.alive) text += ' 탈락';
-    div.textContent = text;
-    $('players').appendChild(div);
+    $('players').innerHTML = '';
 
-    if(p.id === mySocketId) myHasBomb = !!p.hasBomb;
-  });
+    const players = room.players || [];
 
-  $('holder').textContent = room.holder ? '폭탄을 가진 참가자가 있습니다!' : '';
-  $('passButton').disabled = !gameStarted || !myHasBomb;
-  $('notice').textContent = gameStarted ? '폭탄을 전달하세요!' : '게임 시작을 기다리는 중입니다.';
+    players.forEach(p => {
+        const div = document.createElement('div');
+        div.className = 'player';
+
+        let text = p.name;
+
+        if(p.id === mySocketId) text += ' (나)';
+        if(p.hasBomb) text += ' 💣 폭탄 보유';
+        if(!p.alive) text += ' 탈락';
+
+        div.textContent = text;
+
+        $('players').appendChild(div);
+
+        if(p.id === mySocketId) {
+            myHasBomb = !!p.hasBomb;
+        }
+    });
+
+    $('holder').textContent =
+        room.holder ? '폭탄을 가진 참가자가 있습니다!' : '';
+
+    $('passButton').disabled = !gameStarted || !myHasBomb;
+
+    $('notice').textContent = gameStarted
+        ? '폭탄을 전달하세요!'
+        : '게임 시작을 기다리는 중입니다.';
 });
 
 socket.on('notice', message => {
-  $('notice').textContent = typeof message === 'string' ? message : (message.message || '');
+    $('notice').textContent =
+        typeof message === 'string'
+            ? message
+            : (message.message || '');
 });
 
 socket.on('errorMsg', message => {
-  alert(typeof message === 'string' ? message : (message.message || '오류가 발생했습니다.'));
+    alert(
+        typeof message === 'string'
+            ? message
+            : (message.message || '오류가 발생했습니다.')
+    );
 });
 
 refreshUser();
 </script>
+
 </body>
 </html>

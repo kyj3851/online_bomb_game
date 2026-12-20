@@ -72,7 +72,10 @@ async function initDB() {
     CREATE INDEX IF NOT EXISTS game_records_user_id_idx
     ON game_records(user_id)
   `);
-
+  await pool.query(`
+    ALTER TABLE game_records
+    ADD COLUMN IF NOT EXISTS opponent_names TEXT DEFAULT ''
+  `);
   console.log('Database ready');
 }
 

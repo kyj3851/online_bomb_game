@@ -1,4 +1,3 @@
-
 const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
@@ -7,7 +6,6 @@ const app = express();
 const server = http.createServer(app);
 const io = new Server(server);
 
-// index.html이 server.js와 같은 폴더에 있어야 합니다.
 app.use(express.static(__dirname));
 
 const PORT = process.env.PORT || 3000;
@@ -56,7 +54,9 @@ function endRound(room) {
   room.started = false;
   room.holder = null;
   room.endsAt = null;
+
   room.players.forEach(p => p.alive = true);
+
   emitRoom(room);
   io.to(room.code).emit(
     'notice',
@@ -67,7 +67,7 @@ function endRound(room) {
 function scheduleExplosion(room) {
   stopTimer(room);
 
-  10000 + Math.floor(Math.random() * 10001)
+  const delay = 10000 + Math.floor(Math.random() * 10001);
   room.endsAt = Date.now() + delay;
 
   room.timer = setTimeout(() => {
@@ -137,7 +137,7 @@ io.on('connection', socket => {
     emitRoom(room);
   });
 
-  // 방 코드로 입장
+  // 방 입장
   socket.on('joinRoom', ({ code: c, name }) => {
     c = String(c || '').trim().toUpperCase();
 
@@ -178,9 +178,17 @@ io.on('connection', socket => {
 
   // 게임 시작
   socket.on('startGame', () => {
-    const room = rooms.get(socket.data.room);
+    const c = socket.data.room;
+    const room = rooms.get(c);
 
-    if (!room || room.host !== socket.id) {
+    if (!room) {
+      return socket.emit('errorMsg', '방 정보를 찾을 수 없습니다.');
+    }
+
+    // 실제 방장 확인
+    const player = room.players.find(p => p.id === socket.id);
+
+    if (!player || room.host !== player.id) {
       return socket.emit('errorMsg', '방장만 게임을 시작할 수 있습니다.');
     }
 
@@ -242,12 +250,14 @@ io.on('connection', socket => {
   socket.on('resetGame', () => {
     const room = rooms.get(socket.data.room);
 
-    if (!room || room.host !== socket.id) return;
+    if (!room || room.host !== socket.id) {
+      return socket.emit('errorMsg', '방장만 초기화할 수 있습니다.');
+    }
 
     endRound(room);
   });
 
-  // 플레이어 나가기
+  // 접속 종료
   socket.on('disconnect', () => {
     const c = socket.data.room;
     const room = rooms.get(c);
@@ -277,9 +287,7 @@ io.on('connection', socket => {
         ? alive[Math.floor(Math.random() * alive.length)].id
         : null;
 
-      if (room.holder) {
-        scheduleExplosion(room);
-      }
+      if (room.holder) scheduleExplosion(room);
     }
 
     if (

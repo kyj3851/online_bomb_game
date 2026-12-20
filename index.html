@@ -4,412 +4,284 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>온라인 폭탄 돌리기</title>
+<script src="/socket.io/socket.io.js"></script>
 <style>
 *{box-sizing:border-box}
-body{
- margin:0;padding:15px;
- font-family:system-ui,'Noto Sans KR',sans-serif;
- background:linear-gradient(145deg,#171a45,#31245e);
- color:white;
-}
-.container{max-width:650px;margin:auto}
-h1{text-align:center;font-size:28px}
-.card{
- background:#ffffff16;
- border:1px solid #ffffff30;
- border-radius:18px;
- padding:18px;margin:15px 0;
-}
-input{
- width:100%;padding:13px;margin:6px 0;
- border:0;border-radius:10px;font-size:16px;
-}
-button{
- border:0;border-radius:10px;
- padding:12px 16px;margin:5px;
- font-size:15px;font-weight:bold;
- background:#ffd43b;color:#242424;
-}
-button:disabled{background:#777;color:#bbb}
-.blue{background:#74c0fc}
-.red{background:#ff6b6b;color:white}
-.green{background:#69db7c}
-.small{font-size:13px;color:#ddd}
+body{margin:0;padding:15px;font-family:system-ui,sans-serif;background:linear-gradient(145deg,#171a45,#31245e);color:white}
+h1{text-align:center}
+.card{background:#ffffff18;border:1px solid #ffffff30;border-radius:16px;padding:16px;margin:12px 0}
+input,button{width:100%;padding:13px;margin:6px 0;border:0;border-radius:10px;font-size:16px}
+input{background:white;color:#222}
+button{background:#ffca45;color:#222;font-weight:bold;cursor:pointer}
+button:disabled{opacity:.4}
+.secondary{background:#ddd}
 .hidden{display:none}
+.row{display:flex;gap:8px}
+.row>*{width:50%}
 #bomb{font-size:65px;text-align:center;margin:15px}
-#players{padding-left:20px}
-.player{
- background:#ffffff18;
- border-radius:9px;padding:10px;margin:6px 0;
-}
-#notice{color:#ffe066;font-weight:bold;text-align:center}
-#connection{font-size:13px;text-align:center;color:#a5d8ff}
+#notice{text-align:center;font-size:19px;font-weight:bold;min-height:30px}
+.player{padding:10px;background:#ffffff20;border-radius:9px;margin:6px 0}
+.small{font-size:13px;opacity:.8}
+.record{padding:10px;border-bottom:1px solid #ffffff40}
 </style>
 </head>
-
 <body>
-<div class="container">
 
 <h1>💣 온라인 폭탄 돌리기</h1>
-<div id="connection">서버 연결 중...</div>
 
-<!-- 회원 기능 -->
-<div class="card">
-<h2>👤 회원가입 / 로그인</h2>
-<div id="authStatus">로그인하지 않았습니다.</div>
-
-<div id="authForm">
-<input id="username" placeholder="아이디 (3~16자)" maxlength="16">
-<input id="password" type="password" placeholder="비밀번호 (6자 이상)">
+<div class="card" id="authBox">
+<h2>회원가입 / 로그인</h2>
+<input id="username" placeholder="아이디">
+<input id="password" type="password" placeholder="비밀번호">
+<div class="row">
 <button onclick="register()">회원가입</button>
-<button class="blue" onclick="login()">로그인</button>
+<button onclick="login()">로그인</button>
 </div>
-
-<button id="logoutBtn" class="red hidden" onclick="logout()">로그아웃</button>
-
-<p class="small">※ 로그인하지 않아도 게임에 참여할 수 있습니다.</p>
 <p id="authMessage"></p>
 </div>
 
-<!-- 전적 -->
-<div class="card" id="recordCard">
-<h2>🏆 내 전적</h2>
-<div id="stats">로그인하면 전적을 확인할 수 있습니다.</div>
-<h3>최근 게임 기록</h3>
-<div id="reports"></div>
+<div class="card hidden" id="userBox">
+안녕하세요, <b id="myName"></b>님!
+<button class="secondary" onclick="logout()">로그아웃</button>
+<h3>🏆 나의 전적</h3>
+<p id="stats">불러오는 중...</p>
+<h3>📜 게임 기록</h3>
+<div id="records">기록이 없습니다.</div>
 </div>
 
-<!-- 로비 -->
 <div class="card" id="lobby">
-<h2>🎮 게임 참가</h2>
-<input id="nickname" placeholder="게임에서 사용할 닉네임" maxlength="12">
-<button class="green" onclick="createRoom()">방 만들기</button>
+<h2>🎮 게임 방</h2>
+<input id="nickname" placeholder="게임에서 사용할 닉네임">
+<button onclick="createRoom()">방 만들기</button>
 <hr>
-<input id="roomCode" placeholder="5자리 방 코드" maxlength="5">
-<button class="blue" onclick="joinRoom()">방 코드로 입장</button>
+<input id="roomCode" placeholder="방 코드 입력">
+<button onclick="joinRoom()">방 입장하기</button>
+<p class="small">최대 20명까지 함께할 수 있습니다.</p>
 </div>
 
-<!-- 게임 -->
 <div class="card hidden" id="game">
-<h2 id="roomTitle">게임방</h2>
-<p>방 코드: <b id="code"></b></p>
-<button class="blue" onclick="copyCode()">📋 방 코드 복사</button>
+<h2>게임 방</h2>
+<p>방 코드: <b id="codeText"></b></p>
+<button class="secondary" onclick="copyCode()">방 코드 복사</button>
 
 <div id="bomb">💣</div>
-<div id="holder" style="text-align:center">폭탄 대기 중</div>
+<div id="notice">참가자를 기다리는 중입니다.</div>
+<p id="holder"></p>
 
-<h2 id="role" style="text-align:center"></h2>
-
-<div style="text-align:center">
-<button id="pass" class="red" onclick="passBomb()" disabled>
-💣 폭탄 전달!
-</button>
-</div>
-
-<div style="text-align:center">
-<button id="start" class="green" onclick="startGame()">게임 시작</button>
-<button id="reset" onclick="resetGame()">게임 초기화</button>
-</div>
+<button id="passButton" onclick="passBomb()" disabled>💣 폭탄 전달하기</button>
+<button id="startButton" onclick="startGame()">게임 시작 (방장)</button>
+<button class="secondary" onclick="resetGame()">게임 다시 시작</button>
 
 <h3>👥 참가자</h3>
 <div id="players"></div>
-
-<p id="notice"></p>
-<button class="red" onclick="leaveRoom()">방 나가기</button>
+<button class="secondary" onclick="leaveRoom()">방 나가기</button>
 </div>
 
-</div>
-
-<script src="/socket.io/socket.io.js"></script>
 <script>
 const socket = io();
-
 let currentUser = null;
-let currentState = null;
-let inRoom = false;
+let currentRoom = null;
+let isHost = false;
+let mySocketId = null;
+let gameStarted = false;
+let myHasBomb = false;
 
 const $ = id => document.getElementById(id);
 
-socket.on('connect',()=>{
- $('connection').textContent='🟢 서버 연결됨';
-});
-
-socket.on('disconnect',()=>{
- $('connection').textContent='🔴 서버 연결 끊김';
-});
-
-socket.on('connect_error',()=>{
- $('connection').textContent='🔴 서버 연결 오류';
-});
-
-socket.on('joined',data=>{
- inRoom=true;
- $('lobby').classList.add('hidden');
- $('game').classList.remove('hidden');
- $('code').textContent=data.code;
- $('roomTitle').textContent='💣 폭탄 돌리기 게임';
-});
-
-socket.on('state',s=>{
- currentState=s;
- $('code').textContent=s.code;
-
- const me=s.players.find(p=>p.id===socket.id);
- const isHost=!!socket.id && s.host===socket.id;
-
- $('start').disabled=s.started || !isHost;
- $('reset').disabled=!isHost;
- $('pass').disabled=!(s.started && s.holder===socket.id);
-
- if(s.started){
-  $('bomb').textContent='💣';
-  $('holder').textContent='폭탄을 가진 사람: '+
-   (s.players.find(p=>p.id===s.holder)?.name || '확인 중');
-  $('role').textContent=me && me.alive ?
-   (me.hasBomb?'⚠️ 지금 폭탄을 가지고 있습니다!':'살아남으세요!') :
-   '탈락했습니다!';
- }else{
-  $('bomb').textContent='💣';
-  $('holder').textContent='게임 시작을 기다리는 중';
-  $('role').textContent=isHost?'👑 방장입니다':'게임 대기 중';
- }
-
- $('players').innerHTML='';
- s.players.forEach(p=>{
-  const div=document.createElement('div');
-  div.className='player';
-  div.textContent=
-   (p.alive?'🟢 ':'❌ ')+p.name+
-   (p.id===s.host?' 👑 방장':'')+
-   (p.hasBomb?' 💣 폭탄 보유':'');
-  $('players').appendChild(div);
- });
-});
-
-socket.on('notice',msg=>{
- $('notice').textContent=msg;
-});
-
-socket.on('errorMsg',msg=>{
- alert(msg);
-});
-
-function getNickname(){
- const name=$('nickname').value.trim();
- if(!name){
-  alert('닉네임을 입력해 주세요.');
-  return null;
- }
- return name;
+async function api(path, data) {
+  const options = {
+    method: data ? 'POST' : 'GET',
+    headers: {'Content-Type':'application/json'},
+    credentials:'include'
+  };
+  if(data) options.body = JSON.stringify(data);
+  const res = await fetch(path, options);
+  const result = await res.json();
+  if(!res.ok) throw new Error(result.error || result.message || '요청에 실패했습니다.');
+  return result;
 }
 
-function createRoom(){
- const name=getNickname();
- if(!name)return;
- socket.emit('createRoom',{name});
+function showMessage(message) {
+  $('authMessage').textContent = message;
 }
 
-function joinRoom(){
- const name=getNickname();
- if(!name)return;
-
- const code=$('roomCode').value.trim().toUpperCase();
- if(!code){
-  alert('방 코드를 입력해 주세요.');
-  return;
- }
- socket.emit('joinRoom',{code,name});
-}
-
-function startGame(){
- socket.emit('startGame');
-}
-
-function passBomb(){
- socket.emit('passBomb');
-}
-
-function resetGame(){
- socket.emit('resetGame');
-}
-
-function leaveRoom(){
- socket.disconnect();
- inRoom=false;
- $('game').classList.add('hidden');
- $('lobby').classList.remove('hidden');
- $('notice').textContent='';
- socket.connect();
-}
-
-function copyCode(){
- const code=$('code').textContent;
- if(navigator.clipboard){
-  navigator.clipboard.writeText(code)
-   .then(()=>alert('방 코드가 복사되었습니다!'))
-   .catch(()=>alert('방 코드: '+code));
- }else{
-  alert('방 코드: '+code);
- }
-}
-
-// 회원가입
-async function register(){
- const username=$('username').value.trim();
- const password=$('password').value;
-
- if(!username||!password){
-  $('authMessage').textContent='아이디와 비밀번호를 입력해 주세요.';
-  return;
- }
-
- try{
-  const res=await fetch('/api/register',{
-   method:'POST',
-   headers:{'Content-Type':'application/json'},
-   body:JSON.stringify({username,password}),
-   credentials:'same-origin'
-  });
-  const data=await res.json();
-
-  if(!res.ok)throw new Error(data.message||data.error||'회원가입 실패');
-
-  $('authMessage').textContent='회원가입 성공!';
-  await refreshUser();
-  reconnectSocket();
- }catch(e){
-  $('authMessage').textContent=e.message;
- }
-}
-
-// 로그인
-async function login(){
- const username=$('username').value.trim();
- const password=$('password').value;
-
- if(!username||!password){
-  $('authMessage').textContent='아이디와 비밀번호를 입력해 주세요.';
-  return;
- }
-
- try{
-  const res=await fetch('/api/login',{
-   method:'POST',
-   headers:{'Content-Type':'application/json'},
-   body:JSON.stringify({username,password}),
-   credentials:'same-origin'
-  });
-  const data=await res.json();
-
-  if(!res.ok)throw new Error(data.message||data.error||'로그인 실패');
-
-  $('authMessage').textContent='로그인 성공!';
-  await refreshUser();
-  reconnectSocket();
- }catch(e){
-  $('authMessage').textContent=e.message;
- }
-}
-
-// 로그아웃
-async function logout(){
- try{
-  await fetch('/api/logout',{
-   method:'POST',
-   credentials:'same-origin'
-  });
-  currentUser=null;
-  showUser();
-  $('authMessage').textContent='로그아웃했습니다.';
-  loadStats();
-  reconnectSocket();
- }catch(e){
-  $('authMessage').textContent='로그아웃에 실패했습니다.';
- }
-}
-
-// 로그인 상태 확인
-async function refreshUser(){
- try{
-  const res=await fetch('/api/me',{credentials:'same-origin'});
-  const data=await res.json();
-  currentUser=data.user||data;
-  if(!currentUser||!currentUser.username)currentUser=null;
-  showUser();
-  loadStats();
- }catch(e){
-  currentUser=null;
-  showUser();
- }
-}
-
-function showUser(){
- if(currentUser){
-  $('authStatus').textContent='✅ 로그인: '+currentUser.username;
-  $('authForm').classList.add('hidden');
-  $('logoutBtn').classList.remove('hidden');
- }else{
-  $('authStatus').textContent='로그인하지 않았습니다.';
-  $('authForm').classList.remove('hidden');
-  $('logoutBtn').classList.add('hidden');
- }
-}
-
-// 전적 불러오기
-async function loadStats(){
- if(!currentUser){
-  $('stats').textContent='로그인하면 전적을 확인할 수 있습니다.';
-  $('reports').textContent='';
-  return;
- }
-
- try{
-  const res=await fetch('/api/stats',{credentials:'same-origin'});
-  const data=await res.json();
-
-  if(!res.ok)throw new Error('전적을 불러오지 못했습니다.');
-
-  $('stats').textContent=
-   '🏆 승리: '+(data.wins??data.win??0)+
-   '회 / 😢 패배: '+(data.losses??data.loss??0)+'회';
-
-  const reportRes=await fetch('/api/reports',{
-   credentials:'same-origin'
-  });
-  const reportData=await reportRes.json();
-
-  $('reports').innerHTML='';
-  const list=Array.isArray(reportData)?
-   reportData:(reportData.reports||[]);
-
-  if(list.length===0){
-   $('reports').textContent='아직 게임 기록이 없습니다.';
-  }else{
-   list.forEach(r=>{
-    const div=document.createElement('div');
-    div.className='player';
-    const result=r.result||r.status||'기록';
-    div.textContent=
-     (result==='win'?'🏆 승리':'😢 패배')+
-     ' · '+(r.created_at?
-     new Date(r.created_at).toLocaleString('ko-KR'):'날짜 정보 없음');
-    $('reports').appendChild(div);
-   });
+async function refreshUser() {
+  try {
+    const data = await api('/api/me');
+    currentUser = data.loggedIn ? data : null;
+  } catch(e) {
+    currentUser = null;
   }
- }catch(e){
-  $('stats').textContent='전적을 불러오지 못했습니다.';
- }
+  updateUserUI();
+  if(currentUser) loadStats();
 }
 
-// 로그인 후 소켓 다시 연결
-function reconnectSocket(){
- if(inRoom){
-  alert('로그인 상태를 게임에 적용하려면 방에서 나간 뒤 다시 입장해 주세요.');
-  return;
- }
- socket.disconnect();
- socket.connect();
+function updateUserUI() {
+  $('authBox').classList.toggle('hidden', !!currentUser);
+  $('userBox').classList.toggle('hidden', !currentUser);
+  if(currentUser) $('myName').textContent = currentUser.username;
 }
+
+async function register() {
+  const username = $('username').value.trim();
+  const password = $('password').value;
+  if(!username || !password) return showMessage('아이디와 비밀번호를 입력해 주세요.');
+  try {
+    await api('/api/register', {username,password});
+    showMessage('회원가입 성공! 로그인해 주세요.');
+  } catch(e) {
+    showMessage(e.message);
+  }
+}
+
+async function login() {
+  const username = $('username').value.trim();
+  const password = $('password').value;
+  if(!username || !password) return showMessage('아이디와 비밀번호를 입력해 주세요.');
+  try {
+    await api('/api/login', {username,password});
+    await refreshUser();
+    socket.disconnect();
+    socket.connect();
+    showMessage('로그인 성공!');
+  } catch(e) {
+    showMessage(e.message);
+  }
+}
+
+async function logout() {
+  try {
+    await api('/api/logout', {});
+    currentUser = null;
+    updateUserUI();
+    $('stats').textContent = '로그인하면 전적을 볼 수 있습니다.';
+    $('records').textContent = '로그인하면 기록을 볼 수 있습니다.';
+    socket.disconnect();
+    socket.connect();
+  } catch(e) {
+    alert(e.message);
+  }
+}
+
+async function loadStats() {
+  if(!currentUser) return;
+  try {
+    const data = await api('/api/stats');
+    $('stats').textContent =
+      '🏆 승리 ' + (data.wins || 0) + '회  /  😢 패배 ' + (data.losses || 0) + '회';
+
+    const reports = await api('/api/reports');
+    const list = Array.isArray(reports) ? reports : (reports.records || []);
+    $('records').innerHTML = '';
+
+    if(!list.length) {
+      $('records').textContent = '아직 게임 기록이 없습니다.';
+      return;
+    }
+
+    list.forEach(r => {
+      const div = document.createElement('div');
+      div.className = 'record';
+      const me = r.username || currentUser.username;
+      const opponents = r.opponent_names || '상대 정보 없음';
+      const result = r.result === 'win' ? '🏆 승리' : '😢 패배';
+      const date = r.created_at
+        ? new Date(r.created_at).toLocaleString('ko-KR')
+        : '';
+      div.textContent = me + ' VS ' + opponents + ' — ' + result + ' · ' + date;
+      $('records').appendChild(div);
+    });
+  } catch(e) {
+    $('records').textContent = '기록을 불러오지 못했습니다.';
+  }
+}
+
+function getName() {
+  return $('nickname').value.trim() || (currentUser ? currentUser.username : '');
+}
+
+function createRoom() {
+  const name = getName();
+  if(!name) return alert('닉네임을 입력해 주세요.');
+  socket.emit('createRoom', {name});
+}
+
+function joinRoom() {
+  const name = getName();
+  const code = $('roomCode').value.trim().toUpperCase();
+  if(!name) return alert('닉네임을 입력해 주세요.');
+  if(!code) return alert('방 코드를 입력해 주세요.');
+  socket.emit('joinRoom', {code,name});
+}
+
+function startGame() {
+  socket.emit('startGame');
+}
+
+function passBomb() {
+  socket.emit('passBomb');
+}
+
+function resetGame() {
+  socket.emit('resetGame');
+}
+
+function leaveRoom() {
+  location.reload();
+}
+
+function copyCode() {
+  if(!currentRoom) return;
+  navigator.clipboard.writeText(currentRoom)
+    .then(() => alert('방 코드를 복사했습니다!'))
+    .catch(() => alert('방 코드: ' + currentRoom));
+}
+
+socket.on('connect', () => {
+  mySocketId = socket.id;
+});
+
+socket.on('joined', data => {
+  currentRoom = data.code;
+  isHost = !!data.host;
+  $('lobby').classList.add('hidden');
+  $('game').classList.remove('hidden');
+  $('codeText').textContent = currentRoom;
+  $('startButton').style.display = isHost ? 'block' : 'none';
+});
+
+socket.on('state', room => {
+  if(!room) return;
+  gameStarted = !!room.started;
+
+  $('players').innerHTML = '';
+  const players = room.players || [];
+
+  players.forEach(p => {
+    const div = document.createElement('div');
+    div.className = 'player';
+    let text = p.name;
+    if(p.id === mySocketId) text += ' (나)';
+    if(p.hasBomb) text += ' 💣 폭탄 보유';
+    if(!p.alive) text += ' 탈락';
+    div.textContent = text;
+    $('players').appendChild(div);
+
+    if(p.id === mySocketId) myHasBomb = !!p.hasBomb;
+  });
+
+  $('holder').textContent = room.holder ? '폭탄을 가진 참가자가 있습니다!' : '';
+  $('passButton').disabled = !gameStarted || !myHasBomb;
+  $('notice').textContent = gameStarted ? '폭탄을 전달하세요!' : '게임 시작을 기다리는 중입니다.';
+});
+
+socket.on('notice', message => {
+  $('notice').textContent = typeof message === 'string' ? message : (message.message || '');
+});
+
+socket.on('errorMsg', message => {
+  alert(typeof message === 'string' ? message : (message.message || '오류가 발생했습니다.'));
+});
 
 refreshUser();
 </script>

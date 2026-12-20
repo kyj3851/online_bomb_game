@@ -1,16 +1,262 @@
 const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
+const { Pool } = require('pg');
+const bcrypt = require('bcryptjs');
+const session = require('express-session');
+const PgSession = require('connect-pg-simple')(session);
 
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server);
 
+app.set('trust proxy', 1);
+app.use(express.json());
 app.use(express.static(__dirname));
 
 const PORT = process.env.PORT || 3000;
+
+if (!process.env.DATABASE_URL) {
+  console.error('DATABASE_URL 환경변수가 없습니다.');
+  process.exit(1);
+}
+
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: { rejectUnauthorized: false }
+});
+
+const sessionMiddleware = session({
+  store: new PgSession({
+    pool,
+    createTableIfMissing: true
+  }),
+  secret: process.env.SESSION_SECRET || 'change-this-secret-before-launch',
+  resave: false,
+  saveUninitialized: false,
+  cookie: {
+    httpOnly: true,
+    secure: 'auto',
+    sameSite: 'lax',
+    maxAge: 30 * 24 * 60 * 60 * 1000
+  }
+});
+
+app.use(sessionMiddleware);
+io.engine.use(sessionMiddleware);
+
 const rooms = new Map();
 
+async function initDB() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS users (
+      id BIGSERIAL PRIMARY KEY,
+      username VARCHAR(16) UNIQUE NOT NULL,
+      password_hash TEXT NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS game_records (
+      id BIGSERIAL PRIMARY KEY,
+      user_id BIGINT REFERENCES users(id) ON DELETE CASCADE,
+      username VARCHAR(16) NOT NULL,
+      room_code VARCHAR(5),
+      result VARCHAR(10) NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS game_records_user_id_idx
+    ON game_records(user_id)
+  `);
+
+  console.log('Database ready');
+}
+
+// 회원가입
+app.post('/api/register', async (req, res) => {
+  try {
+    const username = String(req.body.username || '').trim();
+    const password = String(req.body.password || '');
+
+    if (!/^[a-zA-Z0-9_-]{3,16}$/.test(username)) {
+      return res.status(400).json({
+        message: '아이디는 영문, 숫자, _, -를 사용해 3~16자로 만들어 주세요.'
+      });
+    }
+
+    if (password.length < 6 || password.length > 72) {
+      return res.status(400).json({
+        message: '비밀번호는 6~72자로 만들어 주세요.'
+      });
+    }
+
+    const hash = await bcrypt.hash(password, 12);
+
+    const result = await pool.query(
+      `INSERT INTO users (username, password_hash)
+       VALUES ($1, $2)
+       RETURNING id, username`,
+      [username, hash]
+    );
+
+    req.session.userId = result.rows[0].id;
+    req.session.username = result.rows[0].username;
+
+    req.session.save(err => {
+      if (err) return res.status(500).json({ message: '로그인 저장 실패' });
+      res.json({ message: '회원가입 성공!', user: result.rows[0] });
+    });
+
+  } catch (err) {
+    if (err.code === '23505') {
+      return res.status(409).json({ message: '이미 사용 중인 아이디입니다.' });
+    }
+    console.error(err);
+    res.status(500).json({ message: '회원가입 중 오류가 발생했습니다.' });
+  }
+});
+
+// 로그인
+app.post('/api/login', async (req, res) => {
+  try {
+    const username = String(req.body.username || '').trim();
+    const password = String(req.body.password || '');
+
+    const result = await pool.query(
+      'SELECT * FROM users WHERE username = $1',
+      [username]
+    );
+
+    if (!result.rows.length) {
+      return res.status(401).json({ message: '아이디 또는 비밀번호가 틀렸습니다.' });
+    }
+
+    const user = result.rows[0];
+    const valid = await bcrypt.compare(password, user.password_hash);
+
+    if (!valid) {
+      return res.status(401).json({ message: '아이디 또는 비밀번호가 틀렸습니다.' });
+    }
+
+    req.session.regenerate(err => {
+      if (err) return res.status(500).json({ message: '로그인 실패' });
+
+      req.session.userId = user.id;
+      req.session.username = user.username;
+
+      req.session.save(err => {
+        if (err) return res.status(500).json({ message: '로그인 저장 실패' });
+        res.json({
+          message: '로그인 성공!',
+          user: { id: user.id, username: user.username }
+        });
+      });
+    });
+
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: '로그인 중 오류가 발생했습니다.' });
+  }
+});
+
+// 현재 로그인 확인
+app.get('/api/me', (req, res) => {
+  if (!req.session.userId) {
+    return res.json({ loggedIn: false });
+  }
+
+  res.json({
+    loggedIn: true,
+    username: req.session.username
+  });
+});
+
+// 로그아웃
+app.post('/api/logout', (req, res) => {
+  req.session.destroy(err => {
+    if (err) return res.status(500).json({ message: '로그아웃 실패' });
+
+    res.clearCookie('connect.sid');
+    res.json({ message: '로그아웃했습니다.' });
+  });
+});
+
+// 내 전적
+app.get('/api/stats', async (req, res) => {
+  if (!req.session.userId) {
+    return res.status(401).json({ message: '로그인이 필요합니다.' });
+  }
+
+  try {
+    const result = await pool.query(`
+      SELECT
+        COUNT(*) FILTER (WHERE result = 'win') AS wins,
+        COUNT(*) FILTER (WHERE result = 'loss') AS losses
+      FROM game_records
+      WHERE user_id = $1
+    `, [req.session.userId]);
+
+    res.json(result.rows[0]);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: '전적 조회 실패' });
+  }
+});
+
+// 내 게임 기록
+app.get('/api/reports', async (req, res) => {
+  if (!req.session.userId) {
+    return res.status(401).json({ message: '로그인이 필요합니다.' });
+  }
+
+  try {
+    const result = await pool.query(`
+      SELECT room_code, result, created_at
+      FROM game_records
+      WHERE user_id = $1
+      ORDER BY created_at DESC
+      LIMIT 30
+    `, [req.session.userId]);
+
+    res.json(result.rows);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: '기록 조회 실패' });
+  }
+});
+
+// 게임 기록 저장
+async function saveResults(room) {
+  if (room.roundRecorded) return;
+  room.roundRecorded = true;
+
+  const winner = room.players.find(p => p.alive);
+
+  for (const player of room.players) {
+    if (!player.userId) continue;
+
+    try {
+      await pool.query(`
+        INSERT INTO game_records
+          (user_id, username, room_code, result)
+        VALUES ($1, $2, $3, $4)
+      `, [
+        player.userId,
+        player.name,
+        room.code,
+        winner && winner.id === player.id ? 'win' : 'loss'
+      ]);
+    } catch (err) {
+      console.error('기록 저장 실패:', err);
+    }
+  }
+}
+
+// 게임 방 기능
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 function code() {
@@ -49,8 +295,11 @@ function stopTimer(room) {
   room.timer = null;
 }
 
-function endRound(room) {
+function endRound(room, save = true) {
   stopTimer(room);
+
+  if (save) saveResults(room);
+
   room.started = false;
   room.holder = null;
   room.endsAt = null;
@@ -95,7 +344,6 @@ function scheduleExplosion(room) {
           `🏆 ${alive[0].name}님이 마지막 생존자입니다!`
         );
       }
-
       endRound(room);
     } else {
       room.holder = alive[
@@ -109,24 +357,29 @@ function scheduleExplosion(room) {
 }
 
 io.on('connection', socket => {
+  socket.data.userId = socket.request.session?.userId || null;
+  socket.data.username = socket.request.session?.username || null;
 
-  // 방 만들기
-  socket.on('createRoom', ({ name }) => {
-    name = String(name || '플레이어').trim().slice(0, 14)
-      || '플레이어';
+  socket.on('createRoom', ({ name } = {}) => {
+    name = String(name || socket.data.username || '플레이어')
+      .trim().slice(0, 14) || '플레이어';
 
     const c = code();
 
     const room = {
       code: c,
       host: socket.id,
-      players: [
-        { id: socket.id, name, alive: true }
-      ],
+      players: [{
+        id: socket.id,
+        name,
+        alive: true,
+        userId: socket.data.userId || null
+      }],
       started: false,
       holder: null,
       endsAt: null,
-      timer: null
+      timer: null,
+      roundRecorded: false
     };
 
     rooms.set(c, room);
@@ -137,14 +390,12 @@ io.on('connection', socket => {
     emitRoom(room);
   });
 
-  // 방 입장
-  socket.on('joinRoom', ({ code: c, name }) => {
+  socket.on('joinRoom', ({ code: c, name } = {}) => {
     c = String(c || '').trim().toUpperCase();
-
     const room = rooms.get(c);
 
-    name = String(name || '플레이어').trim().slice(0, 14)
-      || '플레이어';
+    name = String(name || socket.data.username || '플레이어')
+      .trim().slice(0, 14) || '플레이어';
 
     if (!room) {
       return socket.emit('errorMsg', '방 코드가 맞지 않습니다.');
@@ -161,7 +412,8 @@ io.on('connection', socket => {
     room.players.push({
       id: socket.id,
       name,
-      alive: true
+      alive: true,
+      userId: socket.data.userId || null
     });
 
     socket.join(c);
@@ -176,16 +428,13 @@ io.on('connection', socket => {
     io.to(c).emit('notice', `${name}님이 입장했습니다.`);
   });
 
-  // 게임 시작
   socket.on('startGame', () => {
-    const c = socket.data.room;
-    const room = rooms.get(c);
+    const room = rooms.get(socket.data.room);
 
     if (!room) {
       return socket.emit('errorMsg', '방 정보를 찾을 수 없습니다.');
     }
 
-    // 실제 방장 확인
     const player = room.players.find(p => p.id === socket.id);
 
     if (!player || room.host !== player.id) {
@@ -199,6 +448,7 @@ io.on('connection', socket => {
     if (room.started) return;
 
     room.started = true;
+    room.roundRecorded = false;
     room.players.forEach(p => p.alive = true);
 
     room.holder = room.players[
@@ -214,15 +464,11 @@ io.on('connection', socket => {
     );
   });
 
-  // 폭탄 전달
   socket.on('passBomb', () => {
     const room = rooms.get(socket.data.room);
 
     if (!room || !room.started || room.holder !== socket.id) {
-      return socket.emit(
-        'errorMsg',
-        '지금 폭탄을 가지고 있지 않습니다.'
-      );
+      return socket.emit('errorMsg', '지금 폭탄을 가지고 있지 않습니다.');
     }
 
     const targets = room.players.filter(
@@ -246,7 +492,6 @@ io.on('connection', socket => {
     );
   });
 
-  // 게임 초기화
   socket.on('resetGame', () => {
     const room = rooms.get(socket.data.room);
 
@@ -254,10 +499,9 @@ io.on('connection', socket => {
       return socket.emit('errorMsg', '방장만 초기화할 수 있습니다.');
     }
 
-    endRound(room);
+    endRound(room, false);
   });
 
-  // 접속 종료
   socket.on('disconnect', () => {
     const c = socket.data.room;
     const room = rooms.get(c);
@@ -266,9 +510,7 @@ io.on('connection', socket => {
 
     const wasHolder = room.holder === socket.id;
 
-    room.players = room.players.filter(
-      p => p.id !== socket.id
-    );
+    room.players = room.players.filter(p => p.id !== socket.id);
 
     if (!room.players.length) {
       stopTimer(room);
@@ -303,6 +545,13 @@ io.on('connection', socket => {
   });
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Server running on port ${PORT}`);
-});
+initDB()
+  .then(() => {
+    server.listen(PORT, '0.0.0.0', () => {
+      console.log(`Server running on port ${PORT}`);
+    });
+  })
+  .catch(err => {
+    console.error('데이터베이스 초기화 실패:', err);
+    process.exit(1);
+  });

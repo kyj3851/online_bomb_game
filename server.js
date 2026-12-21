@@ -48,39 +48,33 @@ io.engine.use(sessionMiddleware);
 
 const rooms = new Map();
 
-// 관리자 비밀번호 확인
+// 관리자 비밀번호
 function checkAdminPassword(password) {
-    const savedPassword = process.env.ADMIN_PASSWORD;
-
-    if (!savedPassword || !password) return false;
+    const saved = process.env.ADMIN_PASSWORD;
+    if (!saved || !password) return false;
 
     const a = Buffer.from(String(password));
-    const b = Buffer.from(String(savedPassword));
+    const b = Buffer.from(String(saved));
 
     if (a.length !== b.length) return false;
-
     return crypto.timingSafeEqual(a, b);
 }
 
-// 관리자 로그인 확인
 function requireAdmin(req, res, next) {
     if (!req.session.admin) {
         return res.status(401).json({
             message: '관리자 로그인이 필요합니다.'
         });
     }
-
     next();
 }
 
-// 삭제할 때 관리자 비밀번호 재확인
 function requireAdminPassword(req, res, next) {
     if (!checkAdminPassword(req.body.adminPassword)) {
         return res.status(403).json({
             message: '관리자 비밀번호가 틀렸습니다.'
         });
     }
-
     next();
 }
 
@@ -237,7 +231,7 @@ app.post('/api/login', async (req, res) => {
     }
 });
 
-// 현재 로그인 확인
+// 로그인 상태
 app.get('/api/me', (req, res) => {
     if (!req.session.userId) {
         return res.json({ loggedIn: false });
@@ -259,9 +253,7 @@ app.post('/api/logout', (req, res) => {
         }
 
         res.clearCookie('connect.sid');
-        res.json({
-            message: '로그아웃했습니다.'
-        });
+        res.json({ message: '로그아웃했습니다.' });
     });
 });
 
@@ -319,17 +311,13 @@ app.get('/api/reports', async (req, res) => {
     }
 });
 
-// ===============================
-// 관리자 기능
-// ===============================
-
 // 관리자 로그인
 app.post('/api/admin/login', (req, res) => {
     const password = String(req.body.password || '');
 
     if (!process.env.ADMIN_PASSWORD) {
         return res.status(500).json({
-            message: 'Render에 ADMIN_PASSWORD를 설정해 주세요.'
+            message: 'ADMIN_PASSWORD 환경변수를 설정해 주세요.'
         });
     }
 
@@ -355,15 +343,12 @@ app.post('/api/admin/login', (req, res) => {
                 });
             }
 
-            res.json({
-                success: true,
-                message: '관리자 로그인 성공!'
-            });
+            res.json({ success: true });
         });
     });
 });
 
-// 관리자 로그인 상태 확인
+// 관리자 로그인 확인
 app.get('/api/admin/me', requireAdmin, (req, res) => {
     res.json({ loggedIn: true });
 });
@@ -378,9 +363,7 @@ app.post('/api/admin/logout', requireAdmin, (req, res) => {
         }
 
         res.clearCookie('connect.sid');
-        res.json({
-            message: '관리자 로그아웃 완료'
-        });
+        res.json({ message: '관리자 로그아웃 완료' });
     });
 });
 
@@ -409,18 +392,12 @@ app.get('/api/admin/users', requireAdmin, async (req, res) => {
     }
 });
 
-// 전체 게임 기록 목록
+// 전체 게임 기록
 app.get('/api/admin/reports', requireAdmin, async (req, res) => {
     try {
         const result = await pool.query(`
-            SELECT
-                id,
-                user_id,
-                username,
-                opponent_names,
-                room_code,
-                result,
-                created_at
+            SELECT id, user_id, username, opponent_names,
+                   room_code, result, created_at
             FROM game_records
             ORDER BY created_at DESC
             LIMIT 500
@@ -436,18 +413,16 @@ app.get('/api/admin/reports', requireAdmin, async (req, res) => {
     }
 });
 
-// 회원 한 명의 게임 기록 삭제
+// 특정 회원 기록 삭제
 app.delete(
     '/api/admin/users/:id/reports',
     requireAdmin,
     requireAdminPassword,
     async (req, res) => {
         try {
-            const id = req.params.id;
-
             const result = await pool.query(
                 'DELETE FROM game_records WHERE user_id = $1',
-                [id]
+                [req.params.id]
             );
 
             res.json({
@@ -513,7 +488,7 @@ app.delete(
     }
 );
 
-// 게임 기록 전체 삭제 (회원은 삭제하지 않음)
+// 전체 게임 기록 삭제
 app.delete(
     '/api/admin/reports',
     requireAdmin,
@@ -573,7 +548,7 @@ async function saveResults(room) {
     }
 }
 
-// 게임 방 기능
+// 게임 방
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 function code() {
@@ -609,21 +584,32 @@ function emitRoom(room) {
     io.to(room.code).emit('state', clean(room));
 }
 
+// 타이머 중지 + 이전 타이머 무효화
 function stopTimer(room) {
-    if (room.timer) clearTimeout(room.timer);
+    room.timerVersion = (room.timerVersion || 0) + 1;
+
+    if (room.timer) {
+        clearTimeout(room.timer);
+    }
+
     room.timer = null;
 }
 
+// 라운드 종료
 function endRound(room, save = true) {
     stopTimer(room);
 
-    if (save) saveResults(room);
+    if (save) {
+        saveResults(room);
+    }
 
     room.started = false;
     room.holder = null;
     room.endsAt = null;
 
-    room.players.forEach(p => p.alive = true);
+    room.players.forEach(p => {
+        p.alive = true;
+    });
 
     emitRoom(room);
 
@@ -633,32 +619,58 @@ function endRound(room, save = true) {
     );
 }
 
+// 폭탄 타이머
 function scheduleExplosion(room) {
     stopTimer(room);
 
+    if (!room.started || !room.holder) return;
+
+    const version = room.timerVersion;
+    const holderAtStart = room.holder;
+
     const delay = 10000 + Math.floor(Math.random() * 10001);
+
     room.endsAt = Date.now() + delay;
 
+    console.log(
+        `[폭탄 타이머] 방 ${room.code}, 보유자 ${holderAtStart}, ${delay}ms`
+    );
+
     room.timer = setTimeout(() => {
+        // 이전 타이머라면 무시
+        if (version !== room.timerVersion) return;
+
+        // 게임이 끝났다면 무시
         if (!room.started) return;
 
-        const p = room.players.find(
-            x => x.id === room.holder && x.alive
+        // 폭탄 보유자가 바뀌었다면 무시
+        if (room.holder !== holderAtStart) return;
+
+        const player = room.players.find(
+            p => p.id === holderAtStart && p.alive
         );
 
-        if (!p) return;
+        if (!player) {
+            console.log('[폭탄 타이머] 보유자를 찾을 수 없습니다.');
+            return;
+        }
 
-        p.alive = false;
+        // 폭탄 폭발
+        player.alive = false;
+
+        console.log(
+            `[폭탄 폭발] 방 ${room.code}, 탈락자 ${player.name}`
+        );
 
         io.to(room.code).emit(
             'notice',
-            `💥 ${p.name}님에게 폭탄이 터졌습니다!`
+            `💥 ${player.name}님에게 폭탄이 터졌습니다!`
         );
 
-        const alive = room.players.filter(x => x.alive);
+        const alive = room.players.filter(p => p.alive);
 
         if (alive.length <= 1) {
-            if (alive[0]) {
+            if (alive.length === 1) {
                 io.to(room.code).emit(
                     'notice',
                     `🏆 ${alive[0].name}님이 마지막 생존자입니다!`
@@ -666,15 +678,25 @@ function scheduleExplosion(room) {
             }
 
             endRound(room);
-
-        } else {
-            room.holder = alive[
-                Math.floor(Math.random() * alive.length)
-            ].id;
-
-            scheduleExplosion(room);
-            emitRoom(room);
+            return;
         }
+
+        // 다음 폭탄 보유자 지정
+        const nextPlayer = alive[
+            Math.floor(Math.random() * alive.length)
+        ];
+
+        room.holder = nextPlayer.id;
+
+        emitRoom(room);
+
+        io.to(room.code).emit(
+            'notice',
+            `💣 폭탄이 ${nextPlayer.name}님에게 이동했습니다!`
+        );
+
+        // 새 보유자의 타이머 시작
+        scheduleExplosion(room);
 
     }, delay);
 }
@@ -705,10 +727,12 @@ io.on('connection', socket => {
             holder: null,
             endsAt: null,
             timer: null,
+            timerVersion: 0,
             roundRecorded: false
         };
 
         rooms.set(c, room);
+
         socket.join(c);
         socket.data.room = c;
 
@@ -731,15 +755,24 @@ io.on('connection', socket => {
             .slice(0, 14) || '플레이어';
 
         if (!room) {
-            return socket.emit('errorMsg', '방 코드가 맞지 않습니다.');
+            return socket.emit(
+                'errorMsg',
+                '방 코드가 맞지 않습니다.'
+            );
         }
 
         if (room.started) {
-            return socket.emit('errorMsg', '게임이 이미 시작됐습니다.');
+            return socket.emit(
+                'errorMsg',
+                '게임이 이미 시작됐습니다.'
+            );
         }
 
         if (room.players.length >= 20) {
-            return socket.emit('errorMsg', '방이 꽉 찼습니다. (최대 20명)');
+            return socket.emit(
+                'errorMsg',
+                '방이 꽉 찼습니다. (최대 20명)'
+            );
         }
 
         room.players.push({
@@ -759,7 +792,10 @@ io.on('connection', socket => {
 
         emitRoom(room);
 
-        io.to(c).emit('notice', `${name}님이 입장했습니다.`);
+        io.to(c).emit(
+            'notice',
+            `${name}님이 입장했습니다.`
+        );
     });
 
     // 게임 시작
@@ -767,17 +803,28 @@ io.on('connection', socket => {
         const room = rooms.get(socket.data.room);
 
         if (!room) {
-            return socket.emit('errorMsg', '방 정보를 찾을 수 없습니다.');
+            return socket.emit(
+                'errorMsg',
+                '방 정보를 찾을 수 없습니다.'
+            );
         }
 
-        const player = room.players.find(p => p.id === socket.id);
+        const player = room.players.find(
+            p => p.id === socket.id
+        );
 
         if (!player || room.host !== player.id) {
-            return socket.emit('errorMsg', '방장만 게임을 시작할 수 있습니다.');
+            return socket.emit(
+                'errorMsg',
+                '방장만 게임을 시작할 수 있습니다.'
+            );
         }
 
         if (room.players.length < 2) {
-            return socket.emit('errorMsg', '2명 이상 모여야 시작할 수 있습니다.');
+            return socket.emit(
+                'errorMsg',
+                '2명 이상 모여야 시작할 수 있습니다.'
+            );
         }
 
         if (room.started) return;
@@ -785,13 +832,16 @@ io.on('connection', socket => {
         room.started = true;
         room.roundRecorded = false;
 
-        room.players.forEach(p => p.alive = true);
+        room.players.forEach(p => {
+            p.alive = true;
+        });
 
         room.holder = room.players[
             Math.floor(Math.random() * room.players.length)
         ].id;
 
         scheduleExplosion(room);
+
         emitRoom(room);
 
         io.to(room.code).emit(
@@ -823,7 +873,9 @@ io.on('connection', socket => {
 
         room.holder = target.id;
 
+        // 이전 타이머 취소 후 새 타이머 시작
         scheduleExplosion(room);
+
         emitRoom(room);
 
         io.to(room.code).emit(
@@ -872,11 +924,22 @@ io.on('connection', socket => {
         if (room.started && wasHolder) {
             const alive = room.players.filter(p => p.alive);
 
-            room.holder = alive.length
-                ? alive[Math.floor(Math.random() * alive.length)].id
-                : null;
+            if (alive.length) {
+                const nextPlayer = alive[
+                    Math.floor(Math.random() * alive.length)
+                ];
 
-            if (room.holder) scheduleExplosion(room);
+                room.holder = nextPlayer.id;
+                scheduleExplosion(room);
+
+                io.to(c).emit(
+                    'notice',
+                    `💣 폭탄이 ${nextPlayer.name}님에게 이동했습니다!`
+                );
+
+            } else {
+                room.holder = null;
+            }
         }
 
         if (
@@ -889,7 +952,10 @@ io.on('connection', socket => {
             emitRoom(room);
         }
 
-        io.to(c).emit('notice', '플레이어가 나갔습니다.');
+        io.to(c).emit(
+            'notice',
+            '플레이어가 나갔습니다.'
+        );
     });
 });
 
